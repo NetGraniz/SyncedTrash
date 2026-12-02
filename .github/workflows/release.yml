@@ -20,6 +20,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - run: rm main.js
       - run: npm run build
       - run: git diff --exit-code -- main.js
       - run: npm run verify-release -- "$GITHUB_REF_NAME"

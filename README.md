@@ -95,7 +95,7 @@ Files or folders containing names starting with `.` or `_` are conservatively **
 
 ## Development
 
-Development source is kept in [`src/main.js`](src/main.js). `npm run build` reproducibly creates the release [`main.js`](main.js), which has no runtime dependencies besides Obsidian.
+Development source is kept in [`src/plugin.js`](src/plugin.js). `npm run build` reproducibly creates the release [`main.js`](main.js) from a clean checkout, with no runtime dependencies besides Obsidian.
 
 Run `npm ci` and `npm test` to execute the Node.js unit tests. The committed `package-lock.json` makes dependency resolution reproducible. The tests mock the Obsidian filesystem; passing them does **not** guarantee compatibility with the real Windows and iOS applications. Validate the manual checklist above in both apps.
 
