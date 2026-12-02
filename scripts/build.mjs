@@ -1,3 +1,7 @@
-import { copyFileSync } from 'node:fs';
+import { copyFileSync, existsSync } from 'node:fs';
 
-copyFileSync('src/main.js', 'main.js');
+if (existsSync('src/main.js')) {
+  copyFileSync('src/main.js', 'main.js');
+} else if (!existsSync('main.js')) {
+  throw new Error('Neither src/main.js nor the prebuilt main.js is available.');
+}
