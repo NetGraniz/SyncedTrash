@@ -1,108 +1,101 @@
-# Synced Trash for Obsidian
+# Synced Trash
 
-**A shared, recoverable trash for your Obsidian vault.** Made for desktop and mobile, including Windows and iPhone. Works with existing file-based sync services such as Remotely Save + Dropbox — no Dropbox integration or token is needed.
+**Delete a note on one device. Restore it on another.**
 
-**Version:** 1.0.0 — the first stable release. It has been used for several weeks across multiple Windows PCs and iPhones in addition to automated deletion, restoration, migration, retention, and failure-recovery tests. Keep independent backups of important notes as you would with any synchronization system.
+Synced Trash is a recoverable recycle bin for Obsidian that works with your existing vault synchronization service. It keeps deleted notes, attachments and folders in a regular `Trash/` folder, allowing them to travel between your devices along with the rest of your vault.
 
-## How it works
+Unlike Obsidian's hidden `.trash` folder, this folder can be included in ordinary file synchronization. Synced Trash does not require a separate account, a Dropbox token or a new sync service.
 
-Obsidian's hidden `.trash` directory may not be synchronized. Synced Trash instead moves deleted notes, attachments, and folders into an **ordinary** vault folder named `Trash`. Synced Vault or another sync service can synchronize this folder like other vault content, as long as it isn't excluded.
+## What you can do
 
-Example of the files in your vault:
+- Restore deleted notes, images, attachments and folders to their original locations.
+- Access the same trash from multiple devices after synchronization.
+- Delete files normally in Obsidian, or use the dedicated **Move to Synced Trash** action.
+- Keep deleted items indefinitely or automatically remove them after 30, 60 or 90 days.
+- Import items from your existing Obsidian trash.
 
-```text
-My Vault/
-  Notes/
-  Projects/
-  Trash/
-    mb5p1dhc-k4f7w4z56v/
-      entry.json
-      My deleted note.md
-```
+Designed for Obsidian on desktop and mobile. Tested on Windows and iOS; Android and other desktop platforms have not been independently verified. Requires Obsidian 1.6.6 or later.
 
-Each entry has a unique directory to avoid filename collisions. Its `entry.json` stores the original vault-relative path and deletion timestamp. The note's contents are not modified.
+## Installation
 
-The plugin moves items using `Vault.rename()`, rather than `FileManager.renameFile()`, to **avoid rewriting links** elsewhere in your vault to point into the trash. After restoration, original links can resolve again.
+1. Open **Settings → Community plugins** in Obsidian and enable community plugins if necessary.
+2. Select **Browse**, search for **Synced Trash**, then select **Install** and **Enable**.
+3. Install and enable the plugin on every device where you want deletions to go into the shared trash.
 
-## Features
+[View Synced Trash in the community plugin directory](https://community.obsidian.md/plugins/synced-trash)
 
-- Trash sidebar (ribbon trash icon) on desktop and mobile.
-- One-click **Restore**, preserving the original path when possible.
-- Non-destructive conflict handling: if the original path is already occupied, restores to `name (restored).md` instead of overwriting.
-- Confirmation before permanent deletion. **Empty trash** permanently removes everything physically inside `Trash/`, including old technical folders, unknown files, and notes the plugin cannot index.
-- Entries whose payload has not reached this device can have their recovery metadata removed with an explicit warning; the remote payload may still remain until other devices sync.
-- Automatic removal of empty entry directories after individual permanent deletion.
-- Optional automatic deletion after **30, 60 or 90 days**, disabled by default.
-- One-time **Import from .trash…** action in Settings. Shows a warning and confirmation before moving existing local Obsidian trash items into the synced folder.
-- Standard Obsidian trash methods redirected to synced Trash when the plugin is enabled, with a separate **Move current note to synced trash** command and file context-menu action as a fallback.
-- Handles Obsidian-managed notes, attachments, and folders.
-- Pure JavaScript plugin; **no Node.js, Electron or build tools at runtime**, so it can load on iOS.
+If you prefer manual installation, download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/NetGraniz/SyncedTrash/releases/latest), place them in `<vault>/.obsidian/plugins/synced-trash/`, reload Obsidian and enable the plugin.
 
-## Installation on Windows
+## Getting started
 
-Copy these three files into your vault directory:
+Open **Settings → Synced Trash**. Leave **Capture standard Delete** enabled and automatic cleanup disabled while you try the plugin.
 
-```text
-<your vault>/.obsidian/plugins/synced-trash/
-  main.js
-  manifest.json
-  styles.css
-```
+In **Settings → Files and links → Deleted files**, select **Move to Obsidian trash**. This provides a safer fallback if Synced Trash is disabled or an action bypasses it.
 
-In Obsidian, open **Settings → Community plugins**, enable the plugin, then open its view with the trash icon. No npm install or build step is required.
+Make sure your existing sync service includes the ordinary `Trash/` folder. Synced Trash manages deleted files; it does not synchronize them by itself. It works with [Synced Vault](https://github.com/NetGraniz/SyncedVault) or a compatible file-based sync service such as Remotely Save.
 
-## Installation on iPhone
+### Delete a file
 
-The iOS Obsidian app can run community plugins, but the `.obsidian` directory is harder to access with the default Files app. For a public GitHub release, the simplest installation method is to use **BRAT** on the iPhone and add your GitHub plugin repository. Publish `manifest.json`, `main.js`, and `styles.css` in the repository or a release as required by the BRAT version you use. You must **enable this plugin on both devices** to intercept deletions on both.
+Use Obsidian's usual Delete action. With **Capture standard Delete** enabled, supported deletion actions are redirected to Synced Trash.
 
-Do not assume Remotely Save automatically syncs the plugin itself: it normally skips `.obsidian` unless you explicitly enable its experimental config sync. This plugin does **not** require that option.
+You can also right-click a file or folder (long-press on mobile) and select **Move to Synced Trash**, or run **Move current note to synced trash** from the Command palette. The dedicated action is the most reliable way to ensure the item goes into Synced Trash.
 
-## Recommended configuration
+### Restore a file
 
-In Obsidian **Settings → Files and links → Deleted files**, select **Move to Obsidian trash** for a safe fallback if this plugin is temporarily disabled. With the plugin enabled, its `FileManager.trashFile()` / `Vault.trash()` hooks redirect standard trash actions to `Trash/`.
+1. Open Synced Trash using the trash icon or the **Open synced trash** command.
+2. Find the deleted item and select **Restore**.
+3. The item returns to its original location, whenever possible. If a file already occupies that location, the restored file receives a new name, such as `Note (restored).md`. Your existing file is not overwritten.
 
-In Remotely Save, check that `Trash/` isn't excluded. Do not use the hidden `.trash` as the synced directory. Sync on Windows, then sync on iPhone. The deleted file should appear in the Synced Trash sidebar on both devices after sync completes.
+Links in other notes are not intentionally redirected into the trash. Restoring an item to its original location allows existing links to work again.
 
-For the first test, turn automatic cleanup off and create two throwaway notes. Delete one from Windows, sync both devices and restore it from the iPhone. Repeat in the other direction. Test an attachment and a folder as well before trusting the plugin with important notes.
+### Example: restore a note on your phone
 
-## Import existing `.trash` items
+Delete a test note on your computer, synchronize the vault there, then synchronize on your phone. Open Synced Trash on the phone and select **Restore**. Synchronize on the phone and then on the computer to bring the restored note back to both devices.
 
-Open **Settings → Synced Trash → Import from .trash…**. The plugin counts the **top-level items** inside your local hidden `.trash` and displays a confirmation warning. A folder counts as one item and its contents are moved together.
+If you see **Waiting for file to sync…**, the trash entry has arrived but its contents have not. Wait for synchronization to finish before restoring or removing it. Incomplete entries are not automatically cleaned up.
 
-On confirmation, each item is moved directly into a uniquely named directory under the synced `Trash/`, and gets an `entry.json` with its import time and original `.trash` source. **Items are removed from `.trash` only if their move succeeds**; failures stay in `.trash`, and the result reports their count. The empty `.trash` directory itself is left intact.
+## Settings
 
-**Important:** Obsidian normally flattens deleted items when moving them into `.trash`, so the original folder and deletion date can no longer be reconstructed. Imported items therefore restore into `Recovered from Trash/<name>` (avoiding name collisions), and the displayed date reflects the **import date**, not the original deletion. Auto-cleanup retention also starts from the import date.
+| Setting | What it does |
+| --- | --- |
+| **Capture standard Delete** | Redirects supported Obsidian Delete actions to Synced Trash. Enabled by default. |
+| **Automatically delete old items** | Keeps items indefinitely by default. Optionally permanently deletes known entries after 30, 60 or 90 days while Obsidian is open. |
+| **Open trash** | Opens the trash panel. |
+| **Import old Obsidian trash** | Moves existing items from this device's hidden `.trash` folder into the shared trash. |
 
-**Back up your vault before importing.** Close Obsidian on other devices during the import, and sync this device with Remotely Save afterwards. The import operates on the **local device's** `.trash` only; repeat separately on another device if it contains different old deleted items.
+## Importing your old trash
 
-Files or folders containing names starting with `.` or `_` are conservatively **left in `.trash`** when they could be excluded by Remotely Save. These entries are reported as failed rather than quietly moving material that may not sync. Move those by hand after reviewing your sync settings.
+If you previously used Obsidian's built-in trash, go to **Settings → Synced Trash → Import from .trash…** and review the confirmation.
 
-## Important limitations
+Back up your vault first and close Obsidian on your other devices. The import is local to the current device; repeat separately on another device if it has different deleted files.
 
-**The default-Delete interception is best-effort.** Obsidian has no documented, official plugin pre-delete interception event. This plugin wraps the public `FileManager.trashFile()` and `Vault.trash()` methods, and unwinds those hooks when unloaded. If Obsidian changes its internal deletion implementation, some Delete actions may still use its native `.trash`. The explicit **Move to Synced Trash** command and context-menu item are safer fallbacks. Another plugin that wraps these methods may conflict; disable other trash replacement plugins.
+Obsidian's old trash does not reliably retain original paths or deletion dates. Imported items restore into `Recovered from Trash/`, and their retention period starts on the import date. Items that cannot be moved successfully remain in the old trash. Some files or folders with names starting with `.` or `_` may also be left there because they could be excluded by sync services.
 
-**The plugin deliberately does not wrap `Vault.delete()`.** Synchronizers and other plugins use that method to apply genuine remote deletions. Intercepting it could cause removed files to reappear or create sync loops.
+## Important things to know
 
-**Sync is eventual, not immediate.** Files only reach other devices after Remotely Save has successfully synced. The trash view shows *Waiting for file to sync…* for an entry whose metadata arrived before its content. Such entries are never auto-purged.
+> [!WARNING]
+> **Delete permanently** cannot be undone through Synced Trash. **Empty trash** removes everything inside `Trash/`, including incomplete entries, unrecognized files and anything you placed there manually. These deletions can propagate to other devices. Check the contents, complete synchronization and keep a backup before emptying the trash.
 
-**Check before emptying.** The manual **Empty trash** button is intentionally destructive: after an explicit confirmation, it permanently removes *every file and folder inside `Trash/`*, including notes or attachments not shown as recoverable entries, folders awaiting sync, and unfamiliar user-created items. It does not delete the `Trash/` folder itself or anything outside it. Automatic 30/60/90-day cleanup still processes only known entries. Remotely Save subsequently synchronizes the removals. Back up your vault, avoid simultaneous offline edits/restores, and verify that both devices have successfully synced before emptying.
+- **The shared trash is not a backup.** Keep independent backups of important notes.
+- The `Trash/` folder is visible in the vault. Its contents may appear in search or other plugins. Do not store unrelated files in it or manually rearrange its internal folders.
+- Synced Trash can only capture supported deletion actions made through Obsidian. Files deleted outside Obsidian, direct deletions made by other plugins or remote deletions may bypass it. If standard Delete does not work, use **Move to Synced Trash**. Disable other trash-replacement plugins to avoid conflicts.
+- Synchronization is not instantaneous. Avoid deleting, restoring or emptying the same trash on multiple devices before their changes have synchronized.
+- The **Remove pending entry** action removes recovery information for an incomplete entry; the file itself may still exist on another device or in remote storage. Prefer waiting for sync to finish.
 
-**The `Trash` folder remains visible** inside the vault. This is necessary for ordinary Remotely Save syncing and means trashed notes may be discoverable by other plugins and search tools.
+## Troubleshooting
 
-**Leftover folders from old versions:** Obsidian may show technical folders with IDs such as `mw8xgb7t-z3vzteqlz` after earlier versions deleted notes. These are now removed by the main **Empty trash** action, even if the folders contain other files. The action is offered whenever there is any content under `Trash/`, even if the plugin shows zero indexed entries. If Remotely Save reports a sync failure, resolve it before clearing: old remote data may otherwise reappear during a later synchronization.
+**A deleted note is missing on my other device.** Check that Synced Trash is enabled on both devices, that `Trash/` is included in synchronization and that both syncs finished successfully. Select **Refresh** in the trash panel. If the note was deleted without Synced Trash, check Obsidian's local trash on the original device.
 
-**Restore conflicts** are handled without overwriting: `Notes/name.md` becomes `Notes/name (restored).md` if the original path is occupied. Metadata files are never stored inside hidden folders.
+**Old trash items reappear after emptying.** Check your synchronization service for errors or unfinished transfers before trying again. An out-of-date device may still contain old files.
 
-## Development
-
-Development source is kept in [`src/plugin.js`](src/plugin.js). `npm run build` reproducibly creates the release [`main.js`](main.js) from a clean checkout, with no runtime dependencies besides Obsidian.
-
-Run `npm ci` and `npm test` to execute the Node.js unit tests. The committed `package-lock.json` makes dependency resolution reproducible. The tests mock the Obsidian filesystem; passing them does **not** guarantee compatibility with the real Windows and iOS applications. Validate the manual checklist above in both apps.
-
-## Publishing a release
-
-The GitHub Actions workflow at `.github/workflows/release.yml` checks that the pushed tag matches `manifest.json`, runs the tests, attests the release files, and creates a GitHub Release with its description populated from `RELEASE_NOTES.md`. Push the **exact** version tag from `manifest.json` (without a `v` prefix). **Do not create that release manually first**; let GitHub Actions create it with the three installable assets. The repository must allow GitHub Actions and write permissions for its workflow token. Check the Actions run before requesting a new community review.
+**Do I need Synced Vault?** No. Synced Trash works locally by itself and can share its trash using a compatible file synchronization service. Synced Vault is an optional companion plugin for Dropbox synchronization.
 
 ## Privacy
 
-Synced Trash does not send information to any server. All data is stored in the current Obsidian vault; your existing sync plugin controls transfer.
+Synced Trash does not send files or information to external servers. Deleted content remains inside your vault until it is restored or permanently deleted. Your chosen sync service controls how that content is transferred and stored remotely.
+
+## Feedback and support
+
+If you find a bug or have an idea, [open an issue on GitHub](https://github.com/NetGraniz/SyncedTrash/issues). Please include your Obsidian version, device and operating system, plugin version, sync service and steps to reproduce the issue. Do not share private notes or sensitive information.
+
+[Release notes](https://github.com/NetGraniz/SyncedTrash/releases) · [License](LICENSE) · [Synced Vault](https://github.com/NetGraniz/SyncedVault)
