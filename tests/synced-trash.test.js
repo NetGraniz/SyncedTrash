@@ -25,6 +25,7 @@ vm.runInNewContext(code, {
   module: moduleRef,
   console,
   window: { setInterval },
+  document: { visibilityState: 'visible' },
   require(name) {
     assert.equal(name, 'obsidian');
     return {
@@ -149,7 +150,7 @@ function makeVault() {
   return { adapter, vault, files, folders, sidecars, addFile, addFolder };
 }
 
-function setup() {
+function setup({ localStorage = new Map() } = {}) {
   const fs = makeVault();
   const plugin = new SyncedTrashPlugin();
   let nativeTrashCalls = 0;
@@ -163,8 +164,10 @@ function setup() {
     vault: fs.vault,
     fileManager,
     workspace: { getLeavesOfType: () => [] },
+    loadLocalStorage: key => localStorage.get(key) ?? null,
+    saveLocalStorage: (key, value) => localStorage.set(key, value),
   };
-  plugin.settings = { retentionDays: 0, interceptDelete: true };
+  plugin.settings = { retentionDays: 0, interceptDelete: true, lastEmptyFolderCleanupAt: 0 };
   plugin.lockedIds = new Set();
   return { fs, plugin, fileManager, getNativeCalls: () => nativeTrashCalls };
 }
@@ -492,4 +495,212 @@ test('empty trash rejects suspicious paths returned by an adapter listing', asyn
   assert.equal(result.deleted, 0);
   assert.equal(result.failed, 2);
   assert.equal(await fs.adapter.exists('Outside.md'), true);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+test('daily cleanup removes empty orphan trees, keeps files and the Trash root', async () => {
+  const { fs, plugin } = setup();
+  fs.addFolder('Trash');
+  fs.addFolder('Trash/Empty');
+  fs.addFolder('Trash/Empty/Nested');
+  fs.addFolder('Trash/With files');
+  fs.addFile('Trash/With files/Keep.md');
+  fs.addFolder('Trash/With files/Empty child');
+  fs.addFolder('Outside');
+  fs.addFolder('.trash');
+  fs.vault.getAbstractFileByPath = () => null; // Unindexed folders left by sync.
+  fs.vault.delete = async () => assert.fail('Daily cleanup must not use recursive Vault.delete');
+  const rmdir = fs.adapter.rmdir;
+  fs.adapter.rmdir = async (p, recursive) => {
+    assert.equal(recursive, false);
+    return rmdir(p, recursive);
+  };
+  assert.equal(await plugin.cleanupEmptyFoldersIfDue(), 3);
+  assert.equal(await fs.adapter.exists('Trash/Empty'), false);
+  assert.equal(await fs.adapter.exists('Trash/With files/Keep.md'), true);
+  assert.equal(await fs.adapter.exists('Trash/With files'), true);
+  assert.equal(await fs.adapter.exists('Trash'), true);
+  assert.equal(await fs.adapter.exists('Outside'), true);
+  assert.equal(await fs.adapter.exists('.trash'), true);
+  assert.equal(plugin.settings.retentionDays, 0, 'Empty-folder cleanup works with retention disabled');
+});
+
+test('daily cleanup preserves recoverable empty folders and pending or unknown metadata', async () => {
+  const { fs, plugin } = setup();
+  const folder = fs.addFolder('Empty project');
+  await plugin.trashItem(folder);
+  const [entry] = await plugin.listEntries();
+  fs.addFolder('Trash/Pending');
+  await fs.adapter.write('Trash/Pending/entry.json', '{}');
+  fs.addFolder('Trash/Pending/Empty child');
+  assert.equal(await plugin.cleanupEmptyFoldersIfDue(), 0);
+  assert.equal(await fs.adapter.exists(entry.storedPath), true);
+  assert.equal(await fs.adapter.exists('Trash/Pending/Empty child'), true);
+  assert.equal(await plugin.restoreEntry(entry), 'Empty project');
+});
+
+test('daily schedule persists across reloads, catches missed days and stays device-local', async () => {
+  const localStorage = new Map();
+  const now = Date.now();
+  const first = setup({ localStorage });
+  first.fs.addFolder('Trash');
+  first.fs.addFolder('Trash/First');
+  await first.plugin.cleanupEmptyFoldersIfDue(now);
+  const next = setup({ localStorage });
+  next.plugin.lastEmptyFolderCleanupAt = next.plugin.readEmptyFolderCleanupTime();
+  next.fs.addFolder('Trash');
+  next.fs.addFolder('Trash/After reload');
+  await next.plugin.cleanupEmptyFoldersIfDue(now + DAY - 1);
+  assert.equal(await next.fs.adapter.exists('Trash/After reload'), true);
+  await next.plugin.cleanupEmptyFoldersIfDue(now + DAY * 3);
+  assert.equal(await next.fs.adapter.exists('Trash/After reload'), false);
+  assert.equal(next.plugin.lastEmptyFolderCleanupAt, now + DAY * 3);
+  const otherDevice = setup();
+  otherDevice.fs.addFolder('Trash');
+  otherDevice.fs.addFolder('Trash/Other device');
+  await otherDevice.plugin.cleanupEmptyFoldersIfDue(now);
+  assert.equal(await otherDevice.fs.adapter.exists('Trash/Other device'), false);
+});
+
+test('older Obsidian saves the cleanup timestamp with existing settings', async () => {
+  const { fs, plugin } = setup();
+  delete plugin.app.loadLocalStorage;
+  delete plugin.app.saveLocalStorage;
+  let saved;
+  plugin.saveData = async data => { saved = JSON.parse(JSON.stringify(data)); };
+  fs.addFolder('Trash');
+  fs.addFolder('Trash/Old API');
+  const now = Date.now();
+  await plugin.cleanupEmptyFoldersIfDue(now);
+  assert.equal(saved.lastEmptyFolderCleanupAt, now);
+  assert.equal(saved.interceptDelete, true);
+  assert.equal(saved.retentionDays, 0);
+  plugin.loadData = async () => saved;
+  await plugin.loadSettings();
+  assert.equal(plugin.readEmptyFolderCleanupTime(), now);
+});
+
+test('busy and concurrent scans stay overdue until they can finish', async () => {
+  const { fs, plugin } = setup();
+  fs.addFolder('Trash');
+  fs.addFolder('Trash/Empty');
+  for (const flag of ['emptyingTrash', 'importingLegacyTrash']) {
+    plugin[flag] = true;
+    await plugin.cleanupEmptyFoldersIfDue();
+    plugin[flag] = false;
+    assert.equal(plugin.lastEmptyFolderCleanupAt, undefined);
+  }
+  plugin.lockedIds.add('moving');
+  await plugin.cleanupEmptyFoldersIfDue();
+  plugin.lockedIds.clear();
+  assert.equal(plugin.lastEmptyFolderCleanupAt, undefined);
+  const list = fs.adapter.list;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  fs.adapter.list = async p => { await gate; return list(p); };
+  const running = plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(await plugin.cleanupEmptyFoldersIfDue(), undefined);
+  release();
+  await running;
+  assert.equal(await fs.adapter.exists('Trash/Empty'), false);
+});
+
+test('failed scans and timestamp writes are retried instead of postponed for a day', async () => {
+  const { fs, plugin } = setup();
+  fs.addFolder('Trash');
+  fs.addFolder('Trash/Empty');
+  const rmdir = fs.adapter.rmdir;
+  fs.adapter.rmdir = async () => { throw new Error('Simulated temporary cleanup failure'); };
+  await plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(plugin.lastEmptyFolderCleanupAt, undefined);
+  fs.adapter.rmdir = rmdir;
+  const save = plugin.app.saveLocalStorage;
+  plugin.app.saveLocalStorage = () => { throw new Error('Simulated timestamp write failure'); };
+  await plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(plugin.lastEmptyFolderCleanupAt, undefined);
+  plugin.app.saveLocalStorage = save;
+  fs.addFolder('Trash/Retry');
+  await plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(await fs.adapter.exists('Trash/Retry'), false);
+  assert.ok(plugin.lastEmptyFolderCleanupAt > 0);
+});
+
+test('a file arriving immediately before deletion survives non-recursive cleanup', async () => {
+  const { fs, plugin } = setup();
+  fs.addFolder('Trash');
+  fs.addFolder('Trash/Arriving');
+  const rmdir = fs.adapter.rmdir;
+  fs.adapter.rmdir = async (p, recursive) => {
+    fs.addFile(p + '/Just synced.md');
+    return rmdir(p, recursive);
+  };
+  await plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(await fs.adapter.exists('Trash/Arriving/Just synced.md'), true);
+});
+
+test('daily cleanup rejects paths outside Trash and leaves the schedule due', async () => {
+  const { fs, plugin } = setup();
+  fs.addFolder('Trash');
+  fs.addFolder('Outside');
+  fs.adapter.list = async () => ({ files: [], folders: ['Trash/../Outside'] });
+  await plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(await fs.adapter.exists('Outside'), true);
+  assert.equal(plugin.lastEmptyFolderCleanupAt, undefined);
+});
+
+test('moving an item reserves its entry folder before metadata is written', async () => {
+  const { fs, plugin } = setup();
+  const file = fs.addFile('Moving.md');
+  const createFolder = fs.vault.createFolder;
+  let release, reached;
+  const gate = new Promise(resolve => { release = resolve; });
+  const paused = new Promise(resolve => { reached = resolve; });
+  fs.vault.createFolder = async p => {
+    const folder = await createFolder(p);
+    if (p.startsWith('Trash/')) { reached(); await gate; }
+    return folder;
+  };
+  const moving = plugin.trashItem(file);
+  await paused;
+  await plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(plugin.lastEmptyFolderCleanupAt, undefined);
+  release();
+  await moving;
+  assert.equal((await plugin.listEntries())[0].available, true);
+});
+
+test('startup waits for layout and catches overdue work on focus and resume', async () => {
+  const { fs, plugin } = setup();
+  let layoutReady;
+  const events = new Map();
+  plugin.loadData = async () => ({});
+  for (const method of ['registerView', 'addRibbonIcon', 'addSettingTab', 'addCommand', 'registerEvent']) {
+    plugin[method] = () => {};
+  }
+  plugin.registerInterval = id => clearInterval(id);
+  plugin.registerDomEvent = (_target, name, callback) => events.set(name, callback);
+  plugin.app.workspace.on = () => ({});
+  plugin.app.workspace.onLayoutReady = callback => { layoutReady = callback; };
+  plugin.app.vault.on = () => ({});
+  fs.addFolder('Trash');
+  fs.addFolder('Trash/Startup');
+  await plugin.onload();
+  await plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(await fs.adapter.exists('Trash/Startup'), true);
+  layoutReady();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await fs.adapter.exists('Trash/Startup'), false);
+  for (const event of ['focus', 'visibilitychange']) {
+    plugin.lastEmptyFolderCleanupAt = Date.now() - DAY - 1;
+    fs.addFolder('Trash/Resume');
+    events.get(event)();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await fs.adapter.exists('Trash/Resume'), false);
+  }
+  plugin.onunload();
+  fs.addFolder('Trash/After unload');
+  plugin.lastEmptyFolderCleanupAt = 0;
+  await plugin.cleanupEmptyFoldersIfDue();
+  assert.equal(await fs.adapter.exists('Trash/After unload'), true);
 });

@@ -1,13 +1,15 @@
-# Synced Trash 1.0.2
+# Synced Trash 1.0.3
 
-This maintenance release fixes clean-environment build verification by separating the source entry point from the generated bundle name.
+This release removes empty folders left behind by synchronization, restoration or deletion in the shared trash.
 
 ## Changes
 
-- Renames the development entry point from `src/main.js` to `src/plugin.js` so build verifiers can remove generated `main.js` files without also removing the source.
-- Rebuilds the root `main.js` entirely from `src/plugin.js`.
-- Makes CI and the release workflow delete `main.js` before building, proving that the bundle is reproducible from a clean checkout.
+- Checks for empty leftover folders once every 24 hours, independently of file retention settings.
+- Catches missed checks after startup, sleep or returning to the app, and remembers successful checks across restarts.
+- Removes empty orphaned folder trees while preserving files, the Trash root and recoverable entries, including intentionally deleted empty folders.
+- Uses non-recursive removal so files arriving during synchronization survive; coordinates with local trash operations and retries failed checks.
+- Keeps the schedule local to the device on Obsidian 1.8.7 and newer, with a plugin-settings fallback for older supported versions.
 
 ## Upgrade notes
 
-No migration or configuration changes are required. Existing trash entries and retention settings remain fully compatible.
+No configuration changes are required. Existing trash entries and retention settings remain compatible. The first check runs when the vault is ready after enabling the update. Install the update on each device that accumulates empty folders.

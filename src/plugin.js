@@ -1,4 +1,4 @@
-/* Synced Trash 1.0.0 — plain JavaScript with no desktop-only APIs. */
+/* Synced Trash 1.0.3 — plain JavaScript with no desktop-only APIs. */
 const {
   ItemView,
   Modal,
@@ -16,11 +16,14 @@ const TRASH_FOLDER = 'Trash'; // Ordinary folder: Remotely Save does not skip it
 const LEGACY_TRASH_FOLDER = '.trash';
 const LEGACY_RESTORE_FOLDER = 'Recovered from Trash';
 const METADATA_FILE = 'entry.json';
-// Only folders created by makeId() are eligible for orphan cleanup.
+// Entry-wrapper cleanup after restore is limited to IDs created by makeId().
 const MANAGED_FOLDER_ID = /^[a-z0-9]{8,}-[a-z0-9]{6,12}$/;
+const EMPTY_FOLDER_CLEANUP_INTERVAL = 24 * 60 * 60 * 1000;
+const EMPTY_FOLDER_CLEANUP_KEY = 'synced-trash:last-empty-folder-cleanup';
 const DEFAULT_SETTINGS = {
   retentionDays: 0, // 0 = never automatically delete.
   interceptDelete: true,
+  lastEmptyFolderCleanupAt: 0, // Fallback for Obsidian versions before vault-local storage.
 };
 
 function validOriginalPath(path) {
@@ -299,6 +302,8 @@ class SyncedTrashPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
     this.lockedIds = new Set();
+    this.emptyFolderCleanupReady = false;
+    this.lastEmptyFolderCleanupAt = this.readEmptyFolderCleanupTime();
     this.installTrashHooks();
 
     this.registerView(VIEW_TYPE, leaf => new SyncedTrashView(leaf, this));
@@ -333,7 +338,19 @@ class SyncedTrashPlugin extends Plugin {
       void this.cleanupExpired();
       this.refreshOpenViews();
     }, 60 * 60 * 1000));
-    this.registerInterval(window.setInterval(() => this.refreshOpenViews(), 15000));
+    this.registerInterval(window.setInterval(() => {
+      this.refreshOpenViews();
+      void this.cleanupEmptyFoldersIfDue();
+    }, 15000));
+    this.app.workspace.onLayoutReady(() => {
+      if (this.unloading) return;
+      this.emptyFolderCleanupReady = true;
+      void this.cleanupEmptyFoldersIfDue();
+      this.registerDomEvent(window, 'focus', () => void this.cleanupEmptyFoldersIfDue());
+      this.registerDomEvent(document, 'visibilitychange', () => {
+        if (document.visibilityState === 'visible') void this.cleanupEmptyFoldersIfDue();
+      });
+    });
     void this.cleanupExpired();
   }
 
@@ -349,11 +366,39 @@ class SyncedTrashPlugin extends Plugin {
     this.settings = {
       retentionDays: [0, 30, 60, 90].includes(saved.retentionDays) ? saved.retentionDays : 0,
       interceptDelete: saved.interceptDelete !== false,
+      lastEmptyFolderCleanupAt: Number.isFinite(saved.lastEmptyFolderCleanupAt) &&
+        saved.lastEmptyFolderCleanupAt > 0 ? saved.lastEmptyFolderCleanupAt : DEFAULT_SETTINGS.lastEmptyFolderCleanupAt,
     };
   }
 
   async saveSettings() {
     await this.saveData(this.settings);
+  }
+
+  readEmptyFolderCleanupTime() {
+    if (typeof this.app.loadLocalStorage === 'function' &&
+        typeof this.app.saveLocalStorage === 'function') {
+      try {
+        const saved = this.app.loadLocalStorage(EMPTY_FOLDER_CLEANUP_KEY);
+        return Number.isFinite(saved) && saved > 0 ? saved : 0;
+      } catch (error) {
+        console.warn('Synced Trash: could not read local cleanup time', error);
+      }
+    }
+    return this.settings.lastEmptyFolderCleanupAt;
+  }
+
+  async saveEmptyFolderCleanupTime(time) {
+    if (typeof this.app.loadLocalStorage === 'function' &&
+        typeof this.app.saveLocalStorage === 'function') {
+      this.app.saveLocalStorage(EMPTY_FOLDER_CLEANUP_KEY, time);
+    } else {
+      const previous = this.settings.lastEmptyFolderCleanupAt;
+      this.settings.lastEmptyFolderCleanupAt = time;
+      try { await this.saveSettings(); }
+      catch (error) { this.settings.lastEmptyFolderCleanupAt = previous; throw error; }
+    }
+    this.lastEmptyFolderCleanupAt = time;
   }
 
   canCapture(file) {
@@ -444,41 +489,43 @@ class SyncedTrashPlugin extends Plugin {
     do { id = makeId(); } while (await this.app.vault.adapter.exists(TRASH_FOLDER + '/' + id));
     const entryFolder = TRASH_FOLDER + '/' + id;
     const metadataPath = entryFolder + '/' + METADATA_FILE;
-    await this.app.vault.createFolder(entryFolder);
     const metadata = { version: 1, id, originalPath, storedName, deletedAt: Date.now() };
-    let moved = false;
-    let destinationPresent = false;
-    try {
-      await this.app.vault.adapter.write(metadataPath, JSON.stringify(metadata, null, 2));
-      // Do not use FileManager.renameFile: it would rewrite links in other notes.
-      const destination = entryFolder + '/' + storedName;
+    return this.withEntryLock(id, async () => {
+      await this.app.vault.createFolder(entryFolder);
+      let moved = false;
+      let destinationPresent = false;
       try {
-        await this.app.vault.rename(file, destination);
-      } catch (error) {
-        // Some adapters can finish the physical move and then report an
-        // indexing/event error. Preserve recovery metadata whenever the
-        // payload reached its destination instead of creating an orphan.
-        destinationPresent = await this.app.vault.adapter.exists(destination);
-        const sourcePresent = await this.app.vault.adapter.exists(originalPath);
-        if (destinationPresent && !sourcePresent) {
-          moved = true;
-          console.warn('Synced Trash: move completed but Obsidian reported an error', error);
-          return metadata;
+        await this.app.vault.adapter.write(metadataPath, JSON.stringify(metadata, null, 2));
+        // Do not use FileManager.renameFile: it would rewrite links in other notes.
+        const destination = entryFolder + '/' + storedName;
+        try {
+          await this.app.vault.rename(file, destination);
+        } catch (error) {
+          // Some adapters can finish the physical move and then report an
+          // indexing/event error. Preserve recovery metadata whenever the
+          // payload reached its destination instead of creating an orphan.
+          destinationPresent = await this.app.vault.adapter.exists(destination);
+          const sourcePresent = await this.app.vault.adapter.exists(originalPath);
+          if (destinationPresent && !sourcePresent) {
+            moved = true;
+            console.warn('Synced Trash: move completed but Obsidian reported an error', error);
+            return metadata;
+          }
+          throw error;
         }
-        throw error;
+        destinationPresent = await this.app.vault.adapter.exists(destination);
+        if (!destinationPresent) throw new Error('Moved item could not be verified at its destination.');
+        moved = true;
+      } finally {
+        if (!moved && !destinationPresent) {
+          // The original file stays at its original path if the move failed.
+          try { if (await this.app.vault.adapter.exists(metadataPath)) await this.app.vault.adapter.remove(metadataPath); } catch (_) {}
+          try { await this.app.vault.adapter.rmdir(entryFolder, false); } catch (_) {}
+        }
       }
-      destinationPresent = await this.app.vault.adapter.exists(destination);
-      if (!destinationPresent) throw new Error('Moved item could not be verified at its destination.');
-      moved = true;
-    } finally {
-      if (!moved && !destinationPresent) {
-        // The original file stays at its original path if the move failed.
-        try { if (await this.app.vault.adapter.exists(metadataPath)) await this.app.vault.adapter.remove(metadataPath); } catch (_) {}
-        try { await this.app.vault.adapter.rmdir(entryFolder, false); } catch (_) {}
-      }
-    }
-    this.refreshOpenViews();
-    return metadata;
+      this.refreshOpenViews();
+      return metadata;
+    });
   }
 
   // Obsidian's native .trash is hidden from Vault.getFiles() on desktop and
@@ -642,19 +689,72 @@ class SyncedTrashPlugin extends Plugin {
     // nested folders. They may still be downloading from another device.
     if (contents.files.length || contents.folders.length) return false;
 
-    // Vault.delete updates Obsidian's file tree, unlike adapter.rmdir.
-    const folder = this.app.vault.getAbstractFileByPath(folderPath);
-    if (folder instanceof TFolder) {
-      try { await this.app.vault.delete(folder, false); }
-      catch (error) { console.warn('Synced Trash: Vault could not remove empty folder', error); }
-    }
-    // Fallback for folders created via Adapter or not indexed on mobile.
-    if (await adapter.exists(folderPath)) {
-      const recheck = await adapter.list(folderPath);
-      if (recheck.files.length || recheck.folders.length) return false;
-      await adapter.rmdir(folderPath, false);
-    }
+    // Vault.delete can recursively delete children added after the listing.
+    // Non-recursive rmdir also covers folders missing from the Vault index.
+    await adapter.rmdir(folderPath, false);
     return !(await adapter.exists(folderPath));
+  }
+
+  async cleanupEmptyFoldersIfDue(now = Date.now()) {
+    const last = this.lastEmptyFolderCleanupAt || 0;
+    if (this.unloading || this.emptyFolderCleanupReady === false ||
+        this.cleaningEmptyFolders || this.emptyingTrash ||
+        this.importingLegacyTrash || this.lockedIds.size ||
+        (last > 0 && last <= now && now - last < EMPTY_FOLDER_CLEANUP_INTERVAL)) return;
+    this.cleaningEmptyFolders = true;
+    try {
+      const removed = await this.cleanupEmptyTrashFolders();
+      if (this.unloading) return;
+      await this.saveEmptyFolderCleanupTime(now);
+      if (removed) this.refreshOpenViews();
+      return removed;
+    } catch (error) {
+      // A failed or interrupted scan stays overdue and is retried on the next check.
+      console.error('Synced Trash: empty-folder cleanup failed', error);
+    } finally { this.cleaningEmptyFolders = false; }
+  }
+
+  async cleanupEmptyTrashFolders() {
+    const adapter = this.app.vault.adapter;
+    let removed = 0;
+    const assertReady = () => {
+      if (this.unloading || this.emptyingTrash || this.importingLegacyTrash) {
+        throw new Error('Empty-folder cleanup was interrupted by another trash operation.');
+      }
+    };
+    const visit = async (folder, parent) => {
+      assertReady();
+      const name = typeof folder === 'string' && folder.startsWith(parent + '/')
+        ? folder.slice(parent.length + 1) : '';
+      if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+        throw new Error('Unsafe folder path in Trash listing.');
+      }
+      const entryRoot = TRASH_FOLDER + '/' + folder.slice(TRASH_FOLDER.length + 1).split('/')[0];
+      const busy = () => this.lockedIds.has(entryRoot.slice(TRASH_FOLDER.length + 1));
+      // Preserve recoverable payloads (including intentionally empty folders),
+      // unknown entry metadata, and entries being moved/restored locally.
+      const protectedEntry = async () => busy() || await adapter.exists(entryRoot + '/' + METADATA_FILE);
+      if (await protectedEntry() || !(await adapter.exists(folder))) return;
+      const contents = await adapter.list(folder);
+      for (const child of contents.folders) await visit(child, folder);
+      assertReady();
+      if (await protectedEntry() || !(await adapter.exists(folder))) return;
+      const recheck = await adapter.list(folder);
+      if (recheck.files.length || recheck.folders.length) return;
+      // Never recurse during deletion: a concurrently arriving file makes rmdir fail.
+      try { await adapter.rmdir(folder, false); }
+      catch (error) {
+        if (!(await adapter.exists(folder))) return;
+        const current = await adapter.list(folder);
+        if (current.files.length || current.folders.length) return;
+        throw error;
+      }
+      removed++;
+    };
+    assertReady();
+    const contents = await this.listTrashContents();
+    for (const folder of contents.folders) await visit(folder, TRASH_FOLDER);
+    return removed;
   }
 
   async removeEntryMetadata(entry) {
