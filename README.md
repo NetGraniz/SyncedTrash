@@ -12,6 +12,7 @@ Unlike Obsidian's hidden `.trash` folder, this folder can be included in ordinar
 - Access the same trash from multiple devices after synchronization.
 - Delete files normally in Obsidian, or use the dedicated **Move to Synced Trash** action.
 - Keep deleted items indefinitely or automatically remove them after 30, 60 or 90 days.
+- Automatically clear empty leftover folders from Trash once every 24 hours.
 - Import items from your existing Obsidian trash.
 
 Designed for Obsidian on desktop and mobile. Tested on Windows and iOS; Android and other desktop platforms have not been independently verified. Requires Obsidian 1.6.6 or later.
@@ -62,6 +63,16 @@ If you see **Waiting for file to sync…**, the trash entry has arrived but its 
 | **Automatically delete old items** | Keeps items indefinitely by default. Optionally permanently deletes known entries after 30, 60 or 90 days while Obsidian is open. |
 | **Open trash** | Opens the trash panel. |
 | **Import old Obsidian trash** | Moves existing items from this device's hidden `.trash` folder into the shared trash. |
+
+### Daily empty-folder cleanup
+
+Synced Trash checks for empty leftover folders inside `Trash/` once every 24 hours, even when **Automatically delete old items** is disabled. Empty nested folders are removed from the bottom up; the `Trash/` root and files are kept.
+
+If Obsidian was closed, asleep or in the background when a check was due, the plugin runs it after the vault is ready or when the app returns to the foreground. A short background due-time check also catches delayed timers. Failed checks remain overdue and retry instead of waiting another day.
+
+Folders belonging to entries with recovery metadata are preserved, including intentionally trashed empty folders and entries still waiting for synchronization. Cleanup uses non-recursive folder removal, so a file arriving during synchronization prevents that folder from being deleted.
+
+The last successful check is remembered across restarts. Obsidian 1.8.7 and newer keep this timestamp in device-local, vault-specific storage; older supported versions store it with the plugin settings. The cleanup runs locally on every device with the plugin enabled, because empty folders may not be transferred by your sync service.
 
 ## Importing your old trash
 
